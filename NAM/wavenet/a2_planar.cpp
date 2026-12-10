@@ -395,12 +395,6 @@ struct PlanarRing
   int tap(int lookback_frames, int n) const { return wpos - n - lookback_frames; }
 };
 
-// -----------------------------------------------------------------------------
-// Prewarm-state cache, planar equivalent of A2FastModel's. A ring holding
-// steady-state silence has every column equal to the last one written, so
-// caching that one column per channel plane is enough to rebuild the whole
-// ring later without reprocessing silence.
-// -----------------------------------------------------------------------------
 template <int C, typename Cache>
 void CacheRingState(const PlanarRing<C>& ring, Cache& cache)
 {
@@ -419,6 +413,72 @@ void RestoreRingFromCache(PlanarRing<C>& ring, const Cache& cache)
   }
   ring.wpos = ring.lookback;
 }
+
+/// Mirrors A2FastModel::prewarm: a2_fast.cpp is upstream's, and the fork's edits there stay at the planar dispatch.
+template <int Channels>
+class A2PlanarModel : public DSP
+{
+public:
+  explicit A2PlanarModel(double expected_sample_rate)
+  : DSP(/*in_channels=*/1, /*out_channels=*/1, expected_sample_rate)
+  , _prewarm_samples(planar_prewarm_samples())
+  {
+  }
+
+  int GetPrewarmSamples() override { return _prewarm_samples; }
+
+  using DSP::prewarm;
+  void prewarm(const NAM_SAMPLE* constantInput, NAM_SAMPLE* constantOutput = nullptr) override
+  {
+    if (GetMaxBufferSize() == 0)
+      SetMaxBufferSize(NAM_DEFAULT_MAX_BUFFER_SIZE);
+
+    const NAM_SAMPLE input = constantInput == nullptr ? 0.0 : constantInput[0];
+    if (_has_cached_prewarm_state && input == _cached_prewarm_input)
+      PrewarmFromCache();
+    else
+    {
+      DSP::prewarm(&input, &_cached_prewarm_output);
+      CacheStateAsPrewarmed();
+      _has_cached_prewarm_state = true;
+      _cached_prewarm_input = input;
+    }
+
+    if (constantOutput != nullptr)
+      constantOutput[0] = _cached_prewarm_output;
+  }
+
+  bool ConstantInputGivesConstantOutput() const override { return true; }
+
+protected:
+  static constexpr int C = Channels;
+  using Ring = PlanarRing<C>;
+
+  std::array<Ring, kNumLayers> _rings;
+  Ring _head_ring;
+
+private:
+  void PrewarmFromCache()
+  {
+    for (int li = 0; li < kNumLayers; li++)
+      RestoreRingFromCache(_rings[li], _cached_layer_state[li]);
+    RestoreRingFromCache(_head_ring, _cached_head_state);
+  }
+
+  void CacheStateAsPrewarmed()
+  {
+    for (int li = 0; li < kNumLayers; li++)
+      CacheRingState(_rings[li], _cached_layer_state[li]);
+    CacheRingState(_head_ring, _cached_head_state);
+  }
+
+  int _prewarm_samples = 0;
+  std::array<std::array<float, C>, kNumLayers> _cached_layer_state{};
+  std::array<float, C> _cached_head_state{};
+  bool _has_cached_prewarm_state = false;
+  NAM_SAMPLE _cached_prewarm_input = 0.0;
+  NAM_SAMPLE _cached_prewarm_output = 0.0;
+};
 
 // =============================================================================
 // Channels == 3 (A2 nano)
@@ -472,16 +532,12 @@ struct NanoLayer
   std::array<float, 4> l1x1_b{};
 };
 
-class A2PlanarNano : public DSP
+class A2PlanarNano : public A2PlanarModel<3>
 {
-  static constexpr int C = 3;
-  using Ring = PlanarRing<C>;
-
 public:
   A2PlanarNano(const std::vector<float>& weights, double expected_sample_rate)
-  : DSP(/*in_channels=*/1, /*out_channels=*/1, expected_sample_rate)
+  : A2PlanarModel(expected_sample_rate)
   , _w(parse_weights<C>(weights))
-  , _prewarm_samples(planar_prewarm_samples())
   {
     for (int li = 0; li < kNumLayers; li++)
     {
@@ -513,19 +569,6 @@ public:
   }
 
   ~A2PlanarNano() override = default;
-
-  int GetPrewarmSamples() override { return _prewarm_samples; }
-
-  void prewarm() override
-  {
-    if (_has_cached_prewarm_state)
-    {
-      PrewarmFromCache();
-      return;
-    }
-    DSP::prewarm();
-    CacheStateAsPrewarmed();
-  }
 
   void process(NAM_SAMPLE** input, NAM_SAMPLE** output, const int num_frames) override
   {
@@ -872,33 +915,10 @@ private:
     }
   }
 
-  void PrewarmFromCache()
-  {
-    for (int li = 0; li < kNumLayers; li++)
-      RestoreRingFromCache(_rings[li], _cached_layer_state[li]);
-    RestoreRingFromCache(_head_ring, _cached_head_state);
-  }
-
-  void CacheStateAsPrewarmed()
-  {
-    for (int li = 0; li < kNumLayers; li++)
-      CacheRingState(_rings[li], _cached_layer_state[li]);
-    CacheRingState(_head_ring, _cached_head_state);
-    _has_cached_prewarm_state = true;
-  }
-
   PlanarWeights<C> _w;
-  int _prewarm_samples = 0;
 
   std::array<NanoLayer, kNumLayers> _p;
   std::vector<float> _head_w4;
-
-  std::array<Ring, kNumLayers> _rings;
-  Ring _head_ring;
-
-  std::array<std::array<float, C>, kNumLayers> _cached_layer_state{};
-  std::array<float, C> _cached_head_state{};
-  bool _has_cached_prewarm_state = false;
 
   std::vector<float> _layer_in;
   std::vector<float> _head_sum;
@@ -944,16 +964,12 @@ constexpr int kFullHeadVecs = 1;
 constexpr int kFullHeadVecs = 8;
     #endif
 
-class A2PlanarFull : public DSP
+class A2PlanarFull : public A2PlanarModel<8>
 {
-  static constexpr int C = 8;
-  using Ring = PlanarRing<C>;
-
 public:
   A2PlanarFull(const std::vector<float>& weights, double expected_sample_rate)
-  : DSP(/*in_channels=*/1, /*out_channels=*/1, expected_sample_rate)
+  : A2PlanarModel(expected_sample_rate)
   , _w(parse_weights<C>(weights))
-  , _prewarm_samples(planar_prewarm_samples())
   {
     // Head weights as C contiguous floats per tap, so a tap's whole weight row
     // is two vector loads addressed by lane.
@@ -974,19 +990,6 @@ public:
   }
 
   ~A2PlanarFull() override = default;
-
-  int GetPrewarmSamples() override { return _prewarm_samples; }
-
-  void prewarm() override
-  {
-    if (_has_cached_prewarm_state)
-    {
-      PrewarmFromCache();
-      return;
-    }
-    DSP::prewarm();
-    CacheStateAsPrewarmed();
-  }
 
   void process(NAM_SAMPLE** input, NAM_SAMPLE** output, const int num_frames) override
   {
@@ -1408,33 +1411,10 @@ private:
     }
   }
 
-  void PrewarmFromCache()
-  {
-    for (int li = 0; li < kNumLayers; li++)
-      RestoreRingFromCache(_rings[li], _cached_layer_state[li]);
-    RestoreRingFromCache(_head_ring, _cached_head_state);
-  }
-
-  void CacheStateAsPrewarmed()
-  {
-    for (int li = 0; li < kNumLayers; li++)
-      CacheRingState(_rings[li], _cached_layer_state[li]);
-    CacheRingState(_head_ring, _cached_head_state);
-    _has_cached_prewarm_state = true;
-  }
-
   PlanarWeights<C> _w;
-  int _prewarm_samples = 0;
 
   std::vector<float> _head_w;
   std::vector<float> _l1x1t;
-
-  std::array<Ring, kNumLayers> _rings;
-  Ring _head_ring;
-
-  std::array<std::array<float, C>, kNumLayers> _cached_layer_state{};
-  std::array<float, C> _cached_head_state{};
-  bool _has_cached_prewarm_state = false;
 
   std::vector<float> _layer_in;
   std::vector<float> _cond;

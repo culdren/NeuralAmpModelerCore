@@ -8,6 +8,8 @@
   #include <vector>
 
   #include "NAM/dsp.h"
+  #include "NAM/linear.h"
+  #include "NAM/sequential.h"
   #include "NAM/wavenet/a2_fast.h"
   #include "NAM/wavenet/a2_planar.h"
 
@@ -23,6 +25,7 @@ using test_a2_fast::a2_weight_count;
 using test_a2_fast::build_a2_config;
 using test_a2_fast::make_deterministic_weights;
 using test_a2_fast::make_test_input;
+using test_a2_fast::process_dsp;
 using test_a2_fast::run_dsp;
 
 void assert_bit_identical(const std::vector<NAM_SAMPLE>& reference, const std::vector<NAM_SAMPLE>& planar, int channels,
@@ -65,6 +68,52 @@ void check_channels(int channels)
   }
 }
 
+std::unique_ptr<nam::DSP> make_planar_then_linear(int channels, std::unique_ptr<nam::Linear> linear)
+{
+  const auto weights = make_deterministic_weights(a2_weight_count(channels), 0x5Cu + channels);
+  std::vector<std::unique_ptr<nam::DSP>> stages;
+  stages.push_back(nam::wavenet::a2_fast::create_a2_planar_model(channels, weights, 48000.0));
+  stages.push_back(std::move(linear));
+  return std::make_unique<nam::sequential::SequentialModel>(std::move(stages), 48000.0);
+}
+
+void check_sequential_prewarm(int channels)
+{
+  constexpr int block_size = 64;
+  std::vector<float> ir(320);
+  ir.front() = 0.25f;
+  ir.back() = 0.5f;
+  const int ir_size = static_cast<int>(ir.size());
+  auto counting = std::make_unique<test_sequential::CountingLinear>(1, 1, ir_size, false, ir, 48000.0);
+  const auto* linear_stage = counting.get();
+  auto model = make_planar_then_linear(channels, std::move(counting));
+  auto reference = make_planar_then_linear(channels, std::make_unique<nam::Linear>(1, 1, ir_size, false, ir, 48000.0));
+  assert(model->ConstantInputGivesConstantOutput());
+
+  model->Reset(48000.0, block_size);
+  assert(linear_stage->frames_processed == 0);
+  reference->SetPrewarmOnReset(false);
+  reference->Reset(48000.0, block_size);
+
+  const auto probe = make_test_input(8 * block_size, 48000.0);
+  int frames_probed = 0;
+  for (const NAM_SAMPLE constant : {NAM_SAMPLE(0.0), NAM_SAMPLE(0.5), NAM_SAMPLE(0.5)})
+  {
+    NAM_SAMPLE settled;
+    NAM_SAMPLE expected_settled;
+    model->prewarm(&constant, &settled);
+    reference->DSP::prewarm(&constant, &expected_settled);
+    assert(std::abs(settled - expected_settled) < 1.0e-6);
+
+    const auto actual = process_dsp(*model, probe, block_size);
+    const auto expected = process_dsp(*reference, probe, block_size);
+    for (size_t i = 0; i < probe.size(); i++)
+      assert(std::abs(actual[i] - expected[i]) < 1.0e-6);
+    frames_probed += static_cast<int>(probe.size());
+  }
+  assert(linear_stage->frames_processed == frames_probed);
+}
+
 } // namespace
 
 void test_bit_identical_nano()
@@ -94,11 +143,35 @@ void test_factory_selects_planar()
   }
 }
 
+void test_constant_prewarm()
+{
+  for (const int channels : {3, 8})
+  {
+    const auto weights = make_deterministic_weights(a2_weight_count(channels), 0xC0u + channels);
+    auto planar = nam::wavenet::a2_fast::create_a2_planar_model(channels, weights, 48000.0);
+    assert(planar->ConstantInputGivesConstantOutput());
+    test_a2_fast::test_cached_prewarm_dsp(*planar, channels, "A2PlanarModel");
+  }
+}
+
+void test_sequential_prewarm_nano()
+{
+  check_sequential_prewarm(3);
+}
+
+void test_sequential_prewarm_standard()
+{
+  check_sequential_prewarm(8);
+}
+
   #else // NAM_A2_PLANAR
 
 void test_bit_identical_nano() {}
 void test_bit_identical_standard() {}
 void test_factory_selects_planar() {}
+void test_constant_prewarm() {}
+void test_sequential_prewarm_nano() {}
+void test_sequential_prewarm_standard() {}
 
   #endif // NAM_A2_PLANAR
 

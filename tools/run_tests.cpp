@@ -425,6 +425,9 @@ int main()
   test_a2_planar::test_bit_identical_nano();
   test_a2_planar::test_bit_identical_standard();
   test_a2_planar::test_factory_selects_planar();
+  test_a2_planar::test_constant_prewarm();
+  test_a2_planar::test_sequential_prewarm_nano();
+  test_a2_planar::test_sequential_prewarm_standard();
 #endif
 
   std::cout << "Success!" << std::endl;
