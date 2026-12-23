@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include "NAM/dsp.h"
 #include "NAM/get_dsp.h"
 #include "NAM/slimmable.h"
+#include "allocation_tracking.h"
 
 namespace test_slimmable_wavenet
 {
@@ -499,6 +501,83 @@ void test_slimmed_matches_small_model()
       assert(std::abs(out_small[i] - out_large[i]) <= 1e-6);
     }
   }
+}
+
+class SizeSwitchRig
+{
+public:
+  SizeSwitchRig()
+  : _dsp(nam::get_dsp(std::filesystem::path("example_models/slimmable_wavenet.nam")))
+  {
+    reset();
+  }
+
+  void reset() { _dsp->Reset(48000.0, kBufferSize); }
+  void set_size(const double val) { dynamic_cast<nam::SlimmableModel&>(*_dsp).SetSlimmableSize(val); }
+
+  const std::vector<NAM_SAMPLE>& play(const NAM_SAMPLE level)
+  {
+    std::fill(_input.begin(), _input.end(), level);
+    NAM_SAMPLE* in_ptr = _input.data();
+    NAM_SAMPLE* out_ptr = _output.data();
+    _dsp->process(&in_ptr, &out_ptr, kBufferSize);
+    return _output;
+  }
+
+private:
+  static constexpr int kBufferSize = 64;
+  std::unique_ptr<nam::DSP> _dsp;
+  std::vector<NAM_SAMPLE> _input = std::vector<NAM_SAMPLE>(kBufferSize);
+  std::vector<NAM_SAMPLE> _output = std::vector<NAM_SAMPLE>(kBufferSize);
+};
+
+void test_process_is_realtime_safe_across_size_switches()
+{
+  SizeSwitchRig rig;
+  for (const double size : {1.0, 0.0, 0.5, 1.0})
+  {
+    rig.set_size(size);
+    allocation_tracking::run_allocation_test_no_allocations(
+      nullptr,
+      [&] {
+        rig.play(0.1);
+        rig.play(0.1);
+      },
+      nullptr, "SlimmableWavenet::process() across a size switch");
+  }
+}
+
+void test_process_plays_the_last_size_set()
+{
+  SizeSwitchRig small;
+  small.set_size(0.0);
+  SizeSwitchRig switched;
+  switched.set_size(0.5);
+  switched.set_size(0.0);
+  assert(switched.play(0.1) == small.play(0.1));
+}
+
+void test_returning_to_the_playing_size_keeps_its_history()
+{
+  SizeSwitchRig untouched;
+  SizeSwitchRig returned;
+  untouched.play(0.1);
+  returned.play(0.1);
+  returned.set_size(0.0);
+  returned.set_size(1.0);
+  assert(returned.play(0.0) == untouched.play(0.0));
+}
+
+void test_reset_keeps_the_staged_size()
+{
+  SizeSwitchRig small;
+  small.set_size(0.0);
+  small.play(0.1);
+  small.reset();
+  SizeSwitchRig staged;
+  staged.set_size(0.0);
+  staged.reset();
+  assert(staged.play(0.1) == small.play(0.1));
 }
 
 } // namespace test_slimmable_wavenet

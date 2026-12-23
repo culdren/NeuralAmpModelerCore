@@ -400,6 +400,10 @@ int main()
   test_slimmable_wavenet::test_wavenet_without_slimmable_loads_as_regular();
   test_slimmable_wavenet::test_unsupported_method_throws();
   test_slimmable_wavenet::test_slimmed_matches_small_model();
+  test_slimmable_wavenet::test_process_is_realtime_safe_across_size_switches();
+  test_slimmable_wavenet::test_process_plays_the_last_size_set();
+  test_slimmable_wavenet::test_returning_to_the_playing_size_keeps_its_history();
+  test_slimmable_wavenet::test_reset_keeps_the_staged_size();
 
 #if defined(NAM_ENABLE_A2_FAST)
   // A2 fast-path WaveNet: detector coverage + numerical match against generic.
