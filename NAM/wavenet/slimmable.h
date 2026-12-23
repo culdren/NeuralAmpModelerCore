@@ -1,23 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <vector>
-
-// std::atomic<std::shared_ptr<T>> requires C++20 library support (libstdc++ >= GCC 12).
-// Where it is unavailable -- libc++ (any version so far) and older libstdc++ such as the
-// one shipped with GCC 9 -- fall back to the deprecated std::atomic_* free-function
-// overloads for shared_ptr, which provide the same acquire/release semantics. Keyed on the
-// C++20 feature-test macro rather than on a specific standard library so the right path is
-// chosen for every compiler.
-#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
-  #define NAM_HAS_ATOMIC_SHARED_PTR 1
-#else
-  #define NAM_HAS_ATOMIC_SHARED_PTR 0
-#endif
-
-#if NAM_HAS_ATOMIC_SHARED_PTR
-  #include <atomic>
-#endif
 
 #include "../dsp.h"
 #include "json.hpp"
@@ -35,10 +21,9 @@ namespace slimmable_wavenet
 /// Stores the full WaveNet LayerArrayParams and weights. Each layer array has its
 /// own allowed_channels list (from the "slimmable" config field). On SetSlimmableSize(),
 /// maps the ratio to a channel count per array, extracts a weight subset, builds
-/// modified LayerArrayParams, and constructs a replacement WaveNet published to a staging
-/// slot (release). process() takes the slot (acquire/release) and installs the new WaveNet
-/// before DSP. libc++ uses std::atomic_* free functions on shared_ptr; other STLs use
-/// std::atomic<std::shared_ptr<…>>.
+/// modified LayerArrayParams, and stages a replacement WaveNet that process() activates.
+/// process() never locks, allocates, or frees: the WaveNets it replaces are deleted by the next
+/// SetSlimmableSize(), Reset(), or prewarm(), or by the destructor.
 class SlimmableWavenet : public DSP, public SlimmableModel
 {
 public:
@@ -54,12 +39,12 @@ public:
                    std::vector<std::vector<int>> per_array_allowed_channels, int in_channels, float head_scale,
                    bool with_head, nlohmann::json condition_dsp_json, std::vector<float> full_weights,
                    double expected_sample_rate);
+  ~SlimmableWavenet() override;
 
   void process(NAM_SAMPLE** input, NAM_SAMPLE** output, const int num_frames) override;
-  void prewarm() override;
+  using DSP::prewarm;
   void prewarm(const NAM_SAMPLE* constantInput, NAM_SAMPLE* constantOutput = nullptr) override;
   void Reset(const double sampleRate, const int maxBufferSize) override;
-  void SetPrewarmOnReset(const bool prewarmOnReset) override;
   void SetSlimmableSize(const double val) override;
   std::vector<double> GetSlimmableSizeBreakpoints() const override;
 
@@ -74,35 +59,28 @@ private:
   bool _with_head;
   nlohmann::json _condition_dsp_json;
   std::vector<float> _full_weights;
-  /// Shared ownership so a staged model can be moved onto the active slot without
-  /// transferring from a concurrent writer.
-  std::shared_ptr<DSP> _active_model;
+  std::unique_ptr<DSP> _active_model;
 
-  struct StagedSlimModel
+  struct StagedModel
   {
-    std::shared_ptr<DSP> model;
-    std::vector<int> channels;
+    std::unique_ptr<DSP> model;
+    std::vector<int> replaced_channels;
+    StagedModel* next_retired = nullptr;
   };
-#if NAM_HAS_ATOMIC_SHARED_PTR
-  std::atomic<std::shared_ptr<StagedSlimModel>> _pending_staged;
-#else
-  /// Staged model; synchronized via deprecated std::atomic_* overloads for shared_ptr only.
-  std::shared_ptr<StagedSlimModel> _pending_staged;
-#endif
+  static_assert(std::atomic<StagedModel*>::is_always_lock_free);
+  std::atomic<StagedModel*> _staged{nullptr};
+  std::atomic<StagedModel*> _retired{nullptr};
 
+  std::mutex _control_mutex;
   std::vector<int> _current_channels;
   int _current_buffer_size = 0;
   double _current_sample_rate = 0.0;
 
   std::vector<int> _get_channels_for_slimmable_size(const double val) const;
   std::unique_ptr<DSP> _create_wavenet_for_channels(const std::vector<int>& target_channels);
-  void _rebuild_model(const std::vector<int>& target_channels);
-  void _stage_rebuild_model(const std::vector<int>& target_channels);
-
-  void _pending_clear_release();
-  std::shared_ptr<StagedSlimModel> _pending_load_acquire() const;
-  void _pending_store_release(std::shared_ptr<StagedSlimModel> p);
-  std::shared_ptr<StagedSlimModel> _pending_exchange_take_acq_rel();
+  void _withdraw_staged_model();
+  void _activate_staged_model();
+  void _delete_retired_models();
 };
 
 // Config / registration
