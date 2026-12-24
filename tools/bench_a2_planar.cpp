@@ -1,9 +1,9 @@
-// Head-to-head for the planar NEON A2 kernels against the reference A2 fast
+// Head-to-head for the planar A2 kernels against the reference A2 fast
 // path: same model, same weights, same input, same process, in one binary.
 //
 // It checks before it times. Every run first renders the whole signal through
-// both engines and compares the output bit for bit; if they differ it says so
-// and reports no speed at all, because a speed number for a kernel that is not
+// both engines and compares the output (a2_planar_parity.h); if they don't match
+// it says so and reports no speed at all, because a speed number for a kernel that is not
 // reproducing the reference is not worth having.
 //
 // Timing follows the shape that survived being wrong in earlier attempts:
@@ -37,7 +37,6 @@
   #include <chrono>
   #include <cmath>
   #include <cstdlib>
-  #include <cstring>
   #include <fstream>
   #include <iomanip>
   #include <memory>
@@ -49,6 +48,8 @@
 
   #include "NAM/dsp.h"
   #include "NAM/wavenet/a2_fast.h"
+
+  #include "a2_planar_parity.h"
 
 using hr_clock = std::chrono::high_resolution_clock;
 
@@ -209,18 +210,6 @@ Timing summarise(std::vector<double> times, double accept_fraction)
   return t;
 }
 
-/// Bit-for-bit, not within a tolerance. Returns the index of the first
-/// difference, or -1.
-long long first_difference(const std::vector<NAM_SAMPLE>& a, const std::vector<NAM_SAMPLE>& b)
-{
-  if (std::memcmp(a.data(), b.data(), a.size() * sizeof(NAM_SAMPLE)) == 0)
-    return -1;
-  for (size_t i = 0; i < a.size(); i++)
-    if (a[i] != b[i])
-      return static_cast<long long>(i);
-  return 0; // differing bits in equal values (a signed zero); still a difference
-}
-
 bool bench_model(const LoadedModel& m, const Options& o)
 {
   int channels = 0;
@@ -262,15 +251,13 @@ bool bench_model(const LoadedModel& m, const Options& o)
   // --- Parity, before anything is timed ---------------------------------------
   run_pass(*reference, input, out_reference, o.buffer_size);
   run_pass(*planar, input, out_planar, o.buffer_size);
-  const long long diff = first_difference(out_reference, out_planar);
-  if (diff >= 0)
+  const auto parity = planar_parity(out_reference, out_planar);
+  if (!parity.holds)
   {
-    std::cerr << "   PARITY FAILED: first difference at sample " << diff << " of " << total
-              << " (reference=" << out_reference[static_cast<size_t>(diff)]
-              << ", planar=" << out_planar[static_cast<size_t>(diff)] << "). Not timing.\n";
+    std::cerr << "   PARITY FAILED over " << total << " frames: " << parity.description << ". Not timing.\n";
     return false;
   }
-  std::cout << "   parity: bit-identical over all " << total << " frames\n";
+  std::cout << "   parity: " << parity.description << " over all " << total << " frames\n";
 
   // --- Warm up, then time -----------------------------------------------------
   const int warmup_passes = std::max(1, static_cast<int>(o.warmup_seconds / o.seconds + 0.5));
@@ -299,7 +286,7 @@ bool bench_model(const LoadedModel& m, const Options& o)
   std::cout << "                   mean/pass   fastest   slowest   x real time\n";
   std::cout << "   a2_fast         " << std::setw(8) << r.mean << " ms " << std::setw(9) << r.fastest << " "
             << std::setw(9) << r.slowest << "   " << std::setw(8) << (audio_ms / r.mean) << "\n";
-  std::cout << "   planar NEON     " << std::setw(8) << p.mean << " ms " << std::setw(9) << p.fastest << " "
+  std::cout << "   planar kernels  " << std::setw(8) << p.mean << " ms " << std::setw(9) << p.fastest << " "
             << std::setw(9) << p.slowest << "   " << std::setw(8) << (audio_ms / p.mean) << "\n";
   std::cout << std::setprecision(3) << "   speedup: " << (r.mean / p.mean) << "x on the mean, "
             << (r.fastest / p.fastest) << "x on the fastest pass\n";
@@ -339,7 +326,7 @@ int main()
 {
   // Not an error: there is simply no planar kernel in this build to compare
   // against, either because NAM_ENABLE_A2_FAST is off, because the target is
-  // not AArch64, or because NAM_DISABLE_A2_PLANAR was set.
+  // neither ARM with FMA nor AVX2, or because NAM_DISABLE_A2_PLANAR was set.
   std::cout << "bench_a2_planar: this build has no planar A2 kernel; nothing to measure.\n";
   return 0;
 }

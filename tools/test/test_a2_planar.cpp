@@ -13,6 +13,8 @@
   #include "NAM/wavenet/a2_fast.h"
   #include "NAM/wavenet/a2_planar.h"
 
+  #include "../a2_planar_parity.h"
+
 namespace test_a2_planar
 {
 
@@ -27,22 +29,6 @@ using test_a2_fast::make_deterministic_weights;
 using test_a2_fast::make_test_input;
 using test_a2_fast::process_dsp;
 using test_a2_fast::run_dsp;
-
-void assert_bit_identical(const std::vector<NAM_SAMPLE>& reference, const std::vector<NAM_SAMPLE>& planar, int channels,
-                          int block_size)
-{
-  assert(reference.size() == planar.size());
-  if (std::memcmp(reference.data(), planar.data(), reference.size() * sizeof(NAM_SAMPLE)) == 0)
-    return;
-
-  size_t first = 0;
-  while (first < reference.size() && reference[first] == planar[first])
-    first++;
-  std::cerr << "A2 planar kernel (channels=" << channels << ", block=" << block_size
-            << ") is not bit-identical to the reference: first difference at sample " << first
-            << " (reference=" << reference[first] << ", planar=" << planar[first] << ")" << std::endl;
-  assert(false);
-}
 
 void check_channels(int channels)
 {
@@ -64,7 +50,11 @@ void check_channels(int channels)
 
     const auto out_reference = run_dsp(*reference, input_wrapping_every_ring, block_size);
     const auto out_planar = run_dsp(*planar, input_wrapping_every_ring, block_size);
-    assert_bit_identical(out_reference, out_planar, channels, block_size);
+    const auto parity = planar_parity(out_reference, out_planar);
+    if (!parity.holds)
+      std::cerr << "A2 planar kernel (channels=" << channels << ", block=" << block_size
+                << ") does not match the reference: " << parity.description << std::endl;
+    assert(parity.holds);
   }
 }
 
@@ -116,12 +106,12 @@ void check_sequential_prewarm(int channels)
 
 } // namespace
 
-void test_bit_identical_nano()
+void test_matches_reference_nano()
 {
   check_channels(3);
 }
 
-void test_bit_identical_standard()
+void test_matches_reference_standard()
 {
   check_channels(8);
 }
@@ -166,8 +156,8 @@ void test_sequential_prewarm_standard()
 
   #else // NAM_A2_PLANAR
 
-void test_bit_identical_nano() {}
-void test_bit_identical_standard() {}
+void test_matches_reference_nano() {}
+void test_matches_reference_standard() {}
 void test_factory_selects_planar() {}
 void test_constant_prewarm() {}
 void test_sequential_prewarm_nano() {}

@@ -4,10 +4,8 @@
 //
 // These are drop-in replacements for A2FastModel<3> and A2FastModel<8>. On ARM
 // they produce **bit-identical** output: not "within a tolerance", not "below
-// the noise floor" -- the same float32 bits, sample for sample. On AVX2 the
-// match is the same scalar-order reduction as the ARM kernels (order A), which
-// lands ~133–139 dB below the signal versus Eigen's gebp-backed a2_fast — see
-// the AVX2 section below.
+// the noise floor" -- the same float32 bits, sample for sample. On AVX2 they
+// match to float rounding -- see the AVX2 section below.
 //
 // The idea in one line: a2_fast keeps the channels of a frame adjacent in
 // memory and vectorises across channels; these kernels keep each channel in its
@@ -52,7 +50,7 @@
 // inherited -- each was measured on the part.
 //
 // The speed (ARM rows bit-identical to a2_fast over a full render; AVX2 rows
-// from the NAMBench full protocol on the named part):
+// from bench_a2_planar):
 //
 //   part                  submodel      C  vs a2_fast  conditions
 //   ------------------------------------------------------------------
@@ -62,10 +60,8 @@
 //   Cortex-A76 (Pi 500)   A2 standard   8       2.40x  block 32
 //   Cortex-A17 (RK3288)   A2 nano       3       1.47x  block 32, 1416 MHz
 //   Cortex-A17 (RK3288)   A2 standard   8       1.42x  block 32, 1416 MHz
-//   i5-9500T (pro)        A2 nano       3       5.52x  block 64, ~139 dB
-//   i5-9500T (pro)        A2 standard   8       2.66x  block 64, ~133 dB
-//   i7-4770HQ (vbox)      A2 nano       3       7.56x  Ampeg, 8 s window
-//   i7-4770HQ (vbox)      A2 standard   8       3.19x  Ampeg, 8 s window
+//   Ryzen 9 5900XT        A2 nano       3       7.39x  block 64
+//   Ryzen 9 5900XT        A2 standard   8       2.57x  block 64
 //
 // The M2 rows are carried from the Apple Silicon campaign these kernels came
 // out of, and have not been re-measured since; every other row is a direct
@@ -74,7 +70,7 @@
 // code, different block size, not a discrepancy.
 //
 // Note the inversion. On the M2 the wide model wins bigger; on both ARM parts
-// and on the i5-9500T the narrow one does. That is the same architectural
+// and on AVX2 the narrow one does. That is the same architectural
 // story as the tile widths further down, and the reason none of this travels
 // between targets by assumption.
 // -----------------------------------------------------------------------------
@@ -106,31 +102,7 @@
 //
 // x86_64 with AVX2 and FMA (body in a2_planar_avx2.cpp):
 //
-//   * Measured on an Intel Core i5-9500T (NAMBench host `pro`), GCC with
-//     -mavx2 -mfma -ffp-contract=fast, performance governor, full protocol
-//     (5 s warm-up / 30 s timing, block 64) over the same 523,808-frame
-//     render. A2 standard 6.507% -> 2.446% of one core (2.660x); A2 nano
-//     1.875% -> 0.340% (5.517x). Tiles and switches were swept on this part
-//     in the X64 lab (Sources/X64Engines); winners are tile 8 / tile 32 with
-//     ring-direct, skip-last 1x1, and a linear-rewind ring — not inherited
-//     from ARM or from the M2.
-//
-//   * The same body on a Core i7-4770HQ in VirtualBox (NAMBench host `mp`,
-//     testbed `i7-4770HQ-vbox`, one vCPU pinned). The X64 lab ladder picks the
-//     same compositions: C=8 tile 8 and C=3 tile 32, both with ring-direct,
-//     skip-last, and the linear ring. On the Ampeg capture, an 8-second
-//     window gives A2 standard 12.36% -> 3.88% of one core (3.19x) and A2
-//     nano 4.51% -> 0.60% (7.56x). Pass-to-pass spread on that guest is about
-//     5–16%, so the run does not meet the protocol's 3% agreement gate and
-//     is not a Bencher upload. a2_planar and the lab's stacked winners sit
-//     inside that spread, which is why this part does not get its own body.
-//
-//   * Parity versus Eigen-backed a2_fast is ~133 dB (C=8) / ~139 dB (C=3),
-//     not bit-identical. Eigen's AVX2 gebp for N≥4 does not match the
-//     per-tap FMA order these kernels share with the NEON path (order A).
-//     Within the X64 lab the same kernels are bit-identical to that lab's
-//     order-A baseline; the cross-library gap is the Eigen packing, not a
-//     promotion bug. See the Eigen order probe in the NAMBench X64 campaign.
+//   * Not bit-identical: Eigen's AVX2 products add in another order than NEON's.
 //
 // __aarch64__ specifically, rather than a spelling that would also catch MSVC's
 // _M_ARM64. That is deliberate and is the one part of the old gate worth

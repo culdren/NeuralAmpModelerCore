@@ -102,7 +102,7 @@ endif()
 
 # The A2 kernels are built optimised even for run_tests, which is otherwise -O0.
 #
-# test_a2_planar asserts memcmp equality against A2FastModel, and A2FastModel's
+# On ARM, test_a2_planar asserts memcmp equality against A2FastModel, and A2FastModel's
 # 3-channel branch is a plain `a * b + c` chain whose bit-identity premise is
 # that the compiler contracts it into an FMA. GCC only contracts in its
 # optimisers, so at -O0 the reference computes something the planar kernels --
@@ -119,7 +119,7 @@ endif()
 set(A2_KERNEL_SOURCES "")
 set(RUN_TESTS_NAM_SOURCES "")
 foreach(_nam_src ${NAM_SOURCES})
-	if(_nam_src MATCHES "/NAM/wavenet/a2_(fast|planar)\\.cpp$")
+	if(_nam_src MATCHES "/NAM/wavenet/a2_(fast|planar|planar_avx2)\\.cpp$")
 		list(APPEND A2_KERNEL_SOURCES "${_nam_src}")
 	else()
 		list(APPEND RUN_TESTS_NAM_SOURCES "${_nam_src}")

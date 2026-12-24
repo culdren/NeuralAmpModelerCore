@@ -426,8 +426,8 @@ int main()
   test_a2_fast::test_process_realtime_safe_lite();
   test_a2_fast::test_process_realtime_safe_full();
 
-  test_a2_planar::test_bit_identical_nano();
-  test_a2_planar::test_bit_identical_standard();
+  test_a2_planar::test_matches_reference_nano();
+  test_a2_planar::test_matches_reference_standard();
   test_a2_planar::test_factory_selects_planar();
   test_a2_planar::test_constant_prewarm();
   test_a2_planar::test_sequential_prewarm_nano();
