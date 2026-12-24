@@ -184,10 +184,8 @@ class ActivationTanh : public Activation
 public:
   void apply(float* data, long size) override
   {
-    for (long pos = 0; pos < size; pos++)
-    {
-      data[pos] = std::tanh(data[pos]);
-    }
+    Eigen::Map<Eigen::ArrayXf> values(data, size);
+    values = values.tanh();
   }
 };
 
