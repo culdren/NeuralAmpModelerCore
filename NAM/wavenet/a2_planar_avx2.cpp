@@ -47,7 +47,7 @@ class A2PlanarAvx2 : public A2PlanarModel<Channels, kPaddingToWholeVector>
   static constexpr int kTileVectors = C == 3 ? 4 : 1;
 
   using Planes = std::array<float*, C>;
-  using Taps = std::array<std::array<const float*, C>, 16>;
+  using Taps = std::array<std::array<const float*, C>, kHeadKernelSize>;
 
 public:
   A2PlanarAvx2(const std::vector<float>& weights, double expected_sample_rate)

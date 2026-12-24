@@ -45,9 +45,9 @@
 //
 // "by-lane" is vfmaq_laneq_f32, which encodes the lane in the instruction;
 // "broadcast" is vld1q_dup_f32 (ARM) or _mm256_broadcast_ss (AVX2) at the
-// point of use, because ARMv7 and AVX2 have no by-element FMA. Both sections
-// below say why the remaining two columns differ, and neither difference was
-// inherited -- each was measured on the part.
+// point of use, because ARMv7 and AVX2 have no by-element FMA. The section on
+// what is per-architecture says why the remaining two columns differ, and no
+// difference was inherited -- each was measured on the part.
 //
 // The speed (ARM rows bit-identical to a2_fast over a full render; AVX2 rows
 // from bench_a2_planar):
@@ -150,12 +150,15 @@
 // What is per-architecture here, and why none of it was inherited
 //
 // Two things vary by target, and neither changes the output -- only the speed.
+// (AVX2's rounding difference comes from the reference, not from these.)
 //
 // **Tile widths**, and the difference is not a small one. They were swept
 // separately on each architecture, and the AArch64 values are actively wrong on
 // ARMv7: the C=3 ladder peaks at 32 frames on an M2 and at 8 on a Cortex-A17,
 // with tile 32 running *slower than a2_fast* there. ARMv7 has 16 Q registers
 // against AArch64's 32, and tile 8 is the last rung whose accumulators fit.
+// AVX2 has 16 registers too, but each holds 8 frames: 32 frames at C=3 take 12
+// accumulators and 8 frames at C=8 take 8, and one more vector fits neither.
 //
 // **The shape of the C=8 conv loop**, which is the less obvious one and cost
 // more to find. The AArch64 form unrolls the input and output channels with a
@@ -165,7 +168,8 @@
 // accumulators cannot stay resident, and GCC schedules the unavoidable spill
 // traffic far better for a plain loop nest than for the fold. The two forms are
 // 68.7% and 55.4% of one core on the same part. See the comment at the branch
-// itself for the instruction and memory-access counts.
+// itself for the instruction and memory-access counts. AVX2 has no by-lane FMA
+// either, and takes the plain loop nest as well.
 //
 // The general lesson, stated because it was learned the expensive way: porting
 // these kernels is not a matter of widening the gate and re-sweeping the tiles.
